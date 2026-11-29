@@ -246,7 +246,7 @@ def test_light_control_uses_suroup_module_channel_payload():
 
 
 @pytest.mark.parametrize("target_sub,status_sub,ack_index", [(0x12, 0x12, 2), (0x12, 0x1F, 1)])
-def test_light_off_ack_and_opposite_status_use_the_requested_channel(target_sub, status_sub, ack_index):
+def test_light_off_ack_and_opposite_status_use_the_requested_channel(target_sub, status_sub, ack_index, monkeypatch):
     install_homeassistant_stubs()
     discovery = load_integration_module("discovery")
     light = load_integration_module("light")
@@ -271,7 +271,7 @@ def test_light_off_ack_and_opposite_status_use_the_requested_channel(target_sub,
         assert kwargs["confirmation_matcher"](frame(status_sub, 0x81, [0, 1, 0]))
         return frame(status_sub, 0x81, [0, 1, 0])
 
-    coordinator.async_send_f7_command_and_confirm = capture
+    monkeypatch.setattr(coordinator, "async_send_f7_command_and_confirm", capture)
     asyncio.run(entity.async_turn_off())
 
 
