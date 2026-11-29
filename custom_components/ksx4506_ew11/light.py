@@ -144,7 +144,16 @@ class KsxLight(KsxEntity, RestoreEntity, LightEntity):
             if frame.addr != self.addr:
                 return False
             if frame.sub_id == target_sub and frame.cmd == F7_LIGHT_CONTROL_RESPONSE:
-                return True
+                if turn_on:
+                    return True
+                # An individual control address reports one channel, even
+                # when its periodic status comes from a multi-channel group.
+                ack_index = status_index if target_sub == status_sub else 1
+                return (
+                    len(frame.payload) > ack_index
+                    and frame.payload[0] == 0
+                    and not (frame.payload[ack_index] & 0x01)
+                )
             if frame.sub_id != status_sub or frame.cmd != F7_LIGHT_STATUS_RESPONSE:
                 return False
             if len(frame.payload) <= status_index:
@@ -202,8 +211,9 @@ class KsxLight(KsxEntity, RestoreEntity, LightEntity):
                 turn_on=turn_on,
                 brightness_step=brightness,
             ),
-            off_after_on=self._state_confirmation_matcher(status_sub=status_sub, turn_on=False)
-            if turn_on else None,
+            opposite_state_matcher=self._state_confirmation_matcher(
+                status_sub=status_sub, turn_on=not turn_on,
+            ),
         )
         if matched is None:
             raise HomeAssistantError("KSX light command state was not confirmed")

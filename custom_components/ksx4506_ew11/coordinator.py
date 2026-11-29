@@ -853,7 +853,7 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         confirmation_interval: float = 0.25, guard: bool = False,
         recovery_key: str | None = None,
         channel: int | None = None, target_state: dict[str, Any] | None = None,
-        off_after_on: Callable[[KsFrame], bool] | None = None,
+        opposite_state_matcher: Callable[[KsFrame], bool] | None = None,
     ) -> KsFrame | None:
         recovery = getattr(self, "recovery", None)
         original_matcher = confirmation_matcher
@@ -887,7 +887,7 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         feedback = RetryFeedback(
             (dev_id, sub_id, cmd, payload), status_sub_id, _status_response_command(dev_id),
             round_attempts or self.max_attempts, confirmation_matcher, ack,
-            opposite=off_after_on if dev_id==0x0E and cmd==0x41 and not guard else None,
+            opposite=opposite_state_matcher if dev_id == 0x0E and cmd == 0x41 and not guard else None,
         )
         return await recovery.execute(
             recovery_key or f"{dev_id:02X}{sub_id:02X}",

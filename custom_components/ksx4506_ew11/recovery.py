@@ -126,7 +126,9 @@ class CommandRecovery:
                     self.samples.append({
                         "started_at": status.started_at, "device": key, "channel": channel,
                         "request_cmd": feedback.request[2], "target": status.target_state,
-                        "policy": "light_on" if feedback.active else "observe_only",
+                        "policy": ("observe_only" if not feedback.active else
+                                   "light_off" if target_state and target_state.get("on") is False
+                                   else "light_on"),
                         "rounds": status.attempts, "writes": feedback.writes,
                         "writes_after_target": feedback.post_target, "ms": dict(feedback.times),
                         "outcome": status.reason or status.state, "mixed_connection": feedback.ambiguous,

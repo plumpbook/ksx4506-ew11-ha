@@ -127,8 +127,9 @@ Times in `ms` are offsets from the command start (not physical actuation):
 status after the first bundle and before ACK), `early_retry`, `next_write`,
 and first matching `target`. Missing timestamps mean not observed.
 
-Only F7 light ON enables early retry, once, and only on an explicit OFF for
-the addressed channel. A successful control ACK suppresses acceleration;
+F7 light ON and OFF enable early retry, once, and only on an explicit
+opposite power state for the addressed channel. Policies are recorded as
+`light_on` and `light_off`. A matching control ACK suppresses acceleration;
 it does not prove power or brightness. A fresh matching status stops retries.
 Other F7 commands use `observe_only`; a nonmatch is a possible opportunity,
 not proof the device was OFF. Exclude mixed connections and guarded or

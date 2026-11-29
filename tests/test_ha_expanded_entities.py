@@ -115,7 +115,7 @@ class _FakeCoordinator:
         guard=False,
         channel=None,
         target_state=None,
-        off_after_on=None,
+        opposite_state_matcher=None,
     ):
         _ = (interval, confirmation_interval)
         for _ in range(max_attempts or self.max_attempts):
@@ -243,6 +243,36 @@ def test_light_control_uses_suroup_module_channel_payload():
         (0x0E, 0x13, 0x41, b"\x01\x00\x00", False),
     ] * 10
     assert coordinator.state_requests == [(0x0E, 0x13)]
+
+
+@pytest.mark.parametrize("target_sub,status_sub,ack_index", [(0x12, 0x12, 2), (0x12, 0x1F, 1)])
+def test_light_off_ack_and_opposite_status_use_the_requested_channel(target_sub, status_sub, ack_index):
+    install_homeassistant_stubs()
+    discovery = load_integration_module("discovery")
+    light = load_integration_module("light")
+    dev = discovery.DeviceState(key="light_test", addr=14, sub_id=status_sub, channel=2,
+                                kind="light", state={"control_sub_id": target_sub,
+                                                     "status_sub_id": status_sub})
+    coordinator = _FakeCoordinator(dev)
+    entity = light.KsxLight(coordinator, dev)
+
+    async def capture(addr, sub, cmd, payload, ack, **kwargs):
+        frame = lambda sub, cmd, p: types.SimpleNamespace(addr=addr, sub_id=sub, cmd=cmd, payload=bytes(p))
+        values = [0, 1, 1]
+        values[ack_index] = 0
+        assert ack(frame(sub, 0xC1, values))
+        assert not ack(frame(sub, 0xC1, [0, 1, 1]))
+        assert not ack(frame(sub, 0xC1, values[:ack_index]))
+        assert not ack(frame(sub, 0xC1, [1, 0, 0]))
+        opposite = kwargs["opposite_state_matcher"]
+        assert opposite(frame(status_sub, 0x81, [0, 0, 1]))
+        assert not opposite(frame(status_sub, 0x81, [0, 1, 0]))
+        assert not opposite(frame(status_sub, 0xC1, [0, 0, 1]))
+        assert kwargs["confirmation_matcher"](frame(status_sub, 0x81, [0, 1, 0]))
+        return frame(status_sub, 0x81, [0, 1, 0])
+
+    coordinator.async_send_f7_command_and_confirm = capture
+    asyncio.run(entity.async_turn_off())
 
 
 def test_generic_fan_control_failure_is_reported_to_home_assistant():

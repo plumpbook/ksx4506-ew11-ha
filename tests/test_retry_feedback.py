@@ -1,19 +1,22 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from ._integration_loader import load_integration_module
 
 
-def test_actual_round_is_advanced_once_and_observed_on_stops_the_worker():
+@pytest.mark.parametrize("desired", [True, False])
+def test_actual_round_is_advanced_once_and_target_stops_the_worker(desired):
     mod = load_integration_module("retry_feedback")
     recovery = load_integration_module("recovery")
 
     async def exercise():
         rec = recovery.CommandRecovery(lambda: None, delays=(10, 10))
-        match = lambda f: f.cmd == 0x81 and f.payload[2] == 1
+        match = lambda f: f.cmd == 0x81 and f.payload[2] == desired
         ack = lambda f: f.cmd == 0xc1 and f.sub_id == 0x22
-        fb = mod.RetryFeedback((14, 0x22, 0x41, b"\x01"), 0x2f, 0x81, 3,
-                               match, ack, lambda f: f.payload[2] == 0)
+        fb = mod.RetryFeedback((14, 0x22, 0x41, bytes([desired])), 0x2f, 0x81, 3,
+                               match, ack, lambda f: f.payload[2] != desired)
 
         def observe(ch2, *, epoch=1, sub=0x2f):
             rec.observe_feedback(SimpleNamespace(addr=14, sub_id=sub, cmd=0x81,
@@ -22,26 +25,26 @@ def test_actual_round_is_advanced_once_and_observed_on_stops_the_worker():
         async def send():
             assert mod.current_feedback.get() is fb
             if fb.round == 1:
-                observe(1)  # Not a confirmation before the first write.
+                observe(desired)  # Not a confirmation before the first write.
                 fb.written(1); fb.written(1)
-                observe(0)
+                observe(not desired)
                 fb.written(1)
-                observe(0, epoch=2); observe(0, sub=0x3f)
+                observe(not desired, epoch=2); observe(not desired, sub=0x3f)
                 assert fb.times.keys() == {"first_write", "bundle_end"}
-                observe(0)
-                observe(0)
+                observe(not desired)
+                observe(not desired)
             else:
                 assert fb.round == 2 and fb.advanced and fb.may_write()
                 fb.written(1)
-                observe(1)
+                observe(desired)
                 assert not fb.may_write()
             await asyncio.Event().wait()
 
         result = await asyncio.wait_for(rec.execute("test", (14, 0x2f), match, send,
-                                                   feedback=fb), 1)
+                                                   feedback=fb, target_state={"on": desired}), 1)
         assert result and match(result)
         assert fb.writes == 4 and fb.limit == 9 and fb.closed and not fb.may_write()
-        assert rec.samples[-1]["policy"] == "light_on"
+        assert rec.samples[-1]["policy"] == ("light_on" if desired else "light_off")
         assert fb.times.keys() >= {"early_retry", "target", "next_write"}
     asyncio.run(exercise())
 

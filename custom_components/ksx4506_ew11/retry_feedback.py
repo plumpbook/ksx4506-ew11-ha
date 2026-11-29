@@ -1,4 +1,4 @@
-"""Per-command observations. Only explicitly opted-in light ONs change scheduling."""
+"""Per-command observations. Only opted-in F7 light controls change scheduling."""
 from __future__ import annotations
 
 import asyncio
