@@ -115,6 +115,7 @@ class _FakeCoordinator:
         guard=False,
         channel=None,
         target_state=None,
+        off_after_on=None,
     ):
         _ = (interval, confirmation_interval)
         for _ in range(max_attempts or self.max_attempts):
@@ -345,6 +346,22 @@ def test_light_control_stops_when_status_response_matches():
 
     assert coordinator.sent_f7 == [(0x0E, 0x11, 0x41, b"\x01\x01\x00", False)]
     assert coordinator.state_requests == []
+
+
+def test_dimmed_light_requires_requested_step_on_its_own_channel():
+    install_homeassistant_stubs()
+    discovery = load_integration_module("discovery")
+    light = load_integration_module("light")
+    dev = discovery.DeviceState(key="0E2F_light_2", addr=14, sub_id=0x2f,
+                                channel=2, kind="light", state={"dimmable": True})
+    entity = light.KsxLight(_FakeCoordinator(dev), dev)
+    matcher = entity._state_confirmation_matcher(status_sub=0x2f, turn_on=True, brightness_step=8)
+    def frame(payload):
+        return types.SimpleNamespace(addr=14, sub_id=0x2f, cmd=0x81, payload=bytes(payload))
+    assert not matcher(frame([0, 0x83, 0]))
+    assert not matcher(frame([0, 1, 0x73]))
+    assert not matcher(frame([1, 1, 0x83]))
+    assert matcher(frame([0, 1, 0x83]))
 
 
 def test_light_control_uses_configured_max_attempts():

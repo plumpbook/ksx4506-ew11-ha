@@ -10,7 +10,7 @@ from .coordinator import Ksx4506Coordinator
 from .registry_cleanup import (
     async_prune_legacy_outlet_group_registry_entries as _async_prune_legacy_outlet_group_registry_entries,
     async_prune_legacy_registry_entries as _async_prune_legacy_registry_entries,
-    async_remove_entry,
+    async_remove_entry as _async_remove_registry_entry,
 )
 from .registry_bootstrap import async_restore_registry_devices_from_ha
 from .power_recovery import CONF_RECOVERY_POWER_SWITCH, async_configure_power_recovery
@@ -60,3 +60,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def _async_update_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    from homeassistant.helpers.storage import Store
+
+    await _async_remove_registry_entry(hass, entry)
+    await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.retry_feedback").async_remove()

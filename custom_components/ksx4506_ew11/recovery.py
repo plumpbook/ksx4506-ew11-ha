@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio  # noqa: ANYIO_OK - Home Assistant owns the asyncio event loop
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ import time
 from typing import Any
 
 from .protocol_types import KsFrame
+from .retry_feedback import RetryFeedback, current_feedback
 
 type Operation = Callable[[], Awaitable[KsFrame | None]]
 
@@ -42,6 +44,9 @@ class CommandRecovery:
         self.status: dict[str, CommandStatus] = {}
         self._tasks: dict[str, asyncio.Task[KsFrame | None]] = {}
         self._accepting = True
+        self.feedback: dict[str, RetryFeedback] = {}
+        self.samples: deque[dict[str, Any]] = deque(maxlen=256)
+        self.sample_changed: Callable[[], None] | None = None
 
     async def execute(
         self, key: str, endpoint: tuple[int, int],
@@ -49,9 +54,12 @@ class CommandRecovery:
         probe: Operation | None = None, *, retry: bool = True,
         channel: int | None = None, target_state: dict[str, Any] | None = None,
         ack_matcher: Callable[[KsFrame], bool] | None = None,
+        feedback: RetryFeedback | None = None,
     ) -> KsFrame | None:
         previous = self._tasks.get(key)
         if previous is not None:
+            if key in self.feedback:
+                self.feedback[key].closed = True
             previous.cancel()
         status = CommandStatus(endpoint, matcher)
         status.channel = channel
@@ -65,21 +73,32 @@ class CommandRecovery:
             return None
 
         async def run() -> KsFrame | None:
+            token = current_feedback.set(feedback)
+            if feedback:
+                feedback.limit = feedback.bundle * (1 + (len(self.delays) if retry else 0))
+                self.feedback[key] = feedback
             try:
                 async with asyncio.timeout(self.deadline):
                     for index, delay in enumerate((0.0, *(self.delays if retry else ()))):
                         if index:
                             status.state = "recovering"
                             self._publish()
-                            await asyncio.sleep(delay)
-                            if probe is not None:
-                                matched = await probe()
+                            async def pause_and_probe() -> KsFrame | None:
+                                await asyncio.sleep(delay)
+                                return await probe() if probe is not None else None
+
+                            if not (index == 1 and feedback and feedback.advanced):
+                                matched = (await feedback.step(pause_and_probe, allow_early=index==1)
+                                           if feedback else await pause_and_probe())
                                 if matched is not None and matcher(matched):
                                     status.state = "healthy"
                                     status.confirmed_at = datetime.now(timezone.utc).isoformat()
                                     return matched
                         status.attempts += 1
-                        matched = await operation()
+                        if feedback:
+                            feedback.round = index + 1
+                        matched = (await feedback.step(operation, allow_early=index==0 and retry and bool(self.delays))
+                                   if feedback else await operation())
                         if matched is not None and matcher(matched):
                             status.state = "healthy"
                             status.confirmed_at = datetime.now(timezone.utc).isoformat()
@@ -98,7 +117,29 @@ class CommandRecovery:
                 status.failed_at = time.monotonic()
                 raise
             finally:
+                current_feedback.reset(token)
                 status.finished_at = datetime.now(timezone.utc).isoformat()
+                if feedback:
+                    feedback.closed = True
+                    if self.feedback.get(key) is feedback:
+                        del self.feedback[key]
+                    self.samples.append({
+                        "started_at": status.started_at, "device": key, "channel": channel,
+                        "request_cmd": feedback.request[2], "target": status.target_state,
+                        "policy": "light_on" if feedback.active else "observe_only",
+                        "rounds": status.attempts, "writes": feedback.writes,
+                        "writes_after_target": feedback.post_target, "ms": dict(feedback.times),
+                        "outcome": status.reason or status.state, "mixed_connection": feedback.ambiguous,
+                    })
+                else:
+                    self.samples.append({
+                        "started_at": status.started_at, "device": key, "channel": channel,
+                        "target": status.target_state, "policy": "uncorrelated",
+                        "rounds": status.attempts, "outcome": status.reason or status.state,
+                        "duration_ms": round((time.monotonic()-status.started_clock)*1000),
+                    })
+                if self.sample_changed:
+                    self.sample_changed()
                 self._publish()
             status.state = "failed"
             status.failed_at = time.monotonic()
@@ -118,6 +159,10 @@ class CommandRecovery:
         finally:
             if self._tasks.get(key) is task:
                 del self._tasks[key]
+
+    def observe_feedback(self, frame: KsFrame, epoch: float | None) -> None:
+        for feedback in self.feedback.values():
+            feedback.observe(frame, epoch)
 
     def observe(self, frame: KsFrame) -> bool:
         changed = False

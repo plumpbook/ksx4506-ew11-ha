@@ -34,8 +34,13 @@ class _FakeDeviceRegistry:
         self.removed.append(device_id)
 
 
-def test_remove_entry_cleans_entities_and_devices_for_config_entry():
+def test_remove_entry_cleans_entities_and_devices_for_config_entry(monkeypatch):
     install_homeassistant_stubs()
+    import sys
+    from unittest.mock import AsyncMock, Mock
+    store = Mock()
+    store.return_value.async_remove = AsyncMock()
+    monkeypatch.setitem(sys.modules, "homeassistant.helpers.storage", types.SimpleNamespace(Store=store))
     integration = load_integration_module("__init__")
     entry = types.SimpleNamespace(entry_id="entry-a")
     hass = types.SimpleNamespace(
@@ -74,6 +79,7 @@ def test_remove_entry_cleans_entities_and_devices_for_config_entry():
     )
 
     asyncio.run(integration.async_remove_entry(hass, entry))
+    store.return_value.async_remove.assert_awaited_once()
 
     assert hass.entity_registry.removed == [
         "switch.ksx_old",

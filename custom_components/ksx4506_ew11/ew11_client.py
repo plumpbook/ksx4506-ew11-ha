@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Final
 
 from .ew11_connection_stats import Ew11ConnectionStats
+from .retry_feedback import RetryFeedback, current_feedback
 from .protocol import Ksx4506Codec, KsFrame
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,9 +26,14 @@ class _QueuedCommand:
     future: asyncio.Future[bool]
     deadline: float
     max_attempts: int | None = None
+    feedback: RetryFeedback | None = None
 
 
 class Ew11Client:
+    @property
+    def feedback_epoch(self) -> float | None:
+        return self._connected_monotonic
+
     def __init__(
         self,
         host: str,
@@ -228,9 +234,11 @@ class Ew11Client:
         _LOGGER.debug("queue TX len=%d", len(payload))
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[bool] = loop.create_future()
+        feedback = current_feedback.get()
         command = _QueuedCommand(
             payload=payload,
             future=fut,
+            feedback=feedback if feedback is not None and feedback.wire==payload else None,
             deadline=min(loop.time() + self._command_timeout(), deadline)
             if deadline is not None else loop.time() + self._command_timeout(),
             max_attempts=max(1, min(self._retry + 1, max_attempts)) if max_attempts is not None else None,
@@ -439,8 +447,12 @@ class Ew11Client:
 
             attempt += 1
             try:
+                if command.feedback is not None and not command.feedback.may_write():
+                    return False
                 self._tx_write_attempts += 1
                 writer.write(command.payload)
+                if command.feedback is not None:
+                    command.feedback.written(self._connected_monotonic)
                 remaining = command.deadline - loop.time()
                 if remaining <= 0:
                     self._abort_writer(writer)

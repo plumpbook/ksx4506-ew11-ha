@@ -55,6 +55,7 @@ from .ew11_health import inspection_monitoring_report, state_query_connection_ch
 from .packet_quality import PacketQualityMonitor, empty_packet_quality_report
 from .protocol import Ksx4506Codec, KsFrame
 from .recovery import CommandRecovery, HubRecoveryPolicy
+from .retry_feedback import RetryFeedback, current_feedback
 from .hub_recovery import HubRecovery
 from .response_validation import valid_response_payload
 from .state_check import StateCheck
@@ -195,6 +196,19 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         return semantic_changes
 
     async def async_start(self) -> None:
+        entry = getattr(self, "config_entry", None)
+        if entry is not None and not getattr(self, "_feedback_store", None):
+            from homeassistant.helpers.storage import Store
+
+            store = self._feedback_store = Store[list[dict[str, Any]]](
+                self.hass, 1, f"{DOMAIN}.{entry.entry_id}.retry_feedback"
+            )
+            history = await store.async_load()
+            if isinstance(history, list):
+                self.recovery.samples.extend(row for row in history[-256:] if isinstance(row, dict))
+            self.recovery.sample_changed = lambda: store.async_delay_save(
+                lambda: list(self.recovery.samples), 5
+            )
         if self._recovery_task is None or self._recovery_task.done():
             self.link_inspection = inspection_monitoring_report("starting")
             self._publish_registry_state()
@@ -217,6 +231,11 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._recovery_task = None
         await self.recovery.stop()
         await self._client.stop()
+        if store := getattr(self, "_feedback_store", None):
+            self.recovery.sample_changed = None
+            await store.async_save(list(self.recovery.samples))
+            self._feedback_store = None
+            self.recovery.samples.clear()
         # The watchdog has already exited; it cannot publish another tick.
         # Its finally block preserves unresolved evidence before closing the notice.
         if getattr(self, "config_entry", None) is not None:
@@ -258,6 +277,8 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug(log_message)
             else:
                 _LOGGER.debug(log_message)
+        if isinstance(recovery, CommandRecovery):
+            recovery.observe_feedback(frame, getattr(self._client, "feedback_epoch", None))
         retired_before = self.registry.retired_device_keys.copy()
         changes = self._semantic_state_changes(
             self.registry.upsert_from_frame(
@@ -606,6 +627,9 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             return False
         packet = self.codec.build_f7(dev_id, sub_id, cmd, payload)
+        feedback = current_feedback.get()
+        if feedback is not None and feedback.request == (dev_id, sub_id, cmd, payload):
+            feedback.wire = packet
         _LOGGER.debug(
             "TX F7 dev=0x%02X sub=0x%02X cmd=0x%02X "
             "payload_len=%d packet_len=%d",
@@ -829,6 +853,7 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         confirmation_interval: float = 0.25, guard: bool = False,
         recovery_key: str | None = None,
         channel: int | None = None, target_state: dict[str, Any] | None = None,
+        off_after_on: Callable[[KsFrame], bool] | None = None,
     ) -> KsFrame | None:
         recovery = getattr(self, "recovery", None)
         original_matcher = confirmation_matcher
@@ -854,14 +879,22 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if recovery is None:
             return await operation()
+        def ack(frame: KsFrame) -> bool:
+            return (frame.cmd != _status_response_command(dev_id)
+                    and valid_response_payload(frame.addr, frame.cmd, frame.payload)
+                    and response_matcher(frame))
+
+        feedback = RetryFeedback(
+            (dev_id, sub_id, cmd, payload), status_sub_id, _status_response_command(dev_id),
+            round_attempts or self.max_attempts, confirmation_matcher, ack,
+            opposite=off_after_on if dev_id==0x0E and cmd==0x41 and not guard else None,
+        )
         return await recovery.execute(
             recovery_key or f"{dev_id:02X}{sub_id:02X}",
             (dev_id, status_sub_id), confirmation_matcher, operation, probe,
             retry=not guard and dev_id != GAS_DEVICE_ID,
             channel=channel, target_state=target_state,
-            ack_matcher=lambda frame: frame.cmd != _status_response_command(dev_id)
-            and valid_response_payload(frame.addr, frame.cmd, frame.payload)
-            and response_matcher(frame),
+            ack_matcher=ack, feedback=feedback,
         )
 
     async def _async_send_f7_command_and_confirm_once(

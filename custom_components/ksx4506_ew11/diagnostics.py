@@ -64,6 +64,7 @@ async def async_get_config_entry_diagnostics(
         ),
         'state_check': coordinator.state_check.report()
         if coordinator is not None and hasattr(coordinator, 'state_check') else {},
+        "retry_feedback": list(getattr(getattr(coordinator, "recovery", None), "samples", ())),
         "ew11_connection": async_redact_data(
             ew11_health_report_from_coordinator(coordinator),
             TO_REDACT,

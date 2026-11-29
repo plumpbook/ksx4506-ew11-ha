@@ -158,6 +158,7 @@ class KsxLight(KsxEntity, RestoreEntity, LightEntity):
         *,
         status_sub: int,
         turn_on: bool,
+        brightness_step: int | None = None,
     ):
         expected_on = bool(turn_on)
         status_index = self._status_payload_index()
@@ -168,13 +169,20 @@ class KsxLight(KsxEntity, RestoreEntity, LightEntity):
                 and frame.sub_id == status_sub
                 and frame.cmd == F7_LIGHT_STATUS_RESPONSE
                 and len(frame.payload) > status_index
+                and frame.payload[0] == 0
                 and bool(frame.payload[status_index] & 0x01) == expected_on
+                and (brightness_step is None or (
+                    bool(frame.payload[status_index] & 0x02)
+                    and frame.payload[status_index] >> 4 == brightness_step
+                ))
             )
 
         return matcher
 
     async def _async_send_light_control(self, target_sub: int, payload: bytes, *, turn_on: bool) -> None:
         status_sub = self._status_sub_id()
+        brightness = (payload[0] >> 4 or None) if turn_on and len(payload) == 1 else None
+        target = {"on": turn_on, **({"brightness_step": brightness} if brightness is not None else {})}
         matched = await self.coordinator.async_send_f7_command_and_confirm(
             self.addr,
             target_sub,
@@ -188,11 +196,14 @@ class KsxLight(KsxEntity, RestoreEntity, LightEntity):
             status_sub_id=status_sub,
             recovery_key=self.dev_key,
             channel=self.channel,
-            target_state={'on': turn_on},
+            target_state=target,
             confirmation_matcher=self._state_confirmation_matcher(
                 status_sub=status_sub,
                 turn_on=turn_on,
+                brightness_step=brightness,
             ),
+            off_after_on=self._state_confirmation_matcher(status_sub=status_sub, turn_on=False)
+            if turn_on else None,
         )
         if matched is None:
             raise HomeAssistantError("KSX light command state was not confirmed")
@@ -202,6 +213,8 @@ class KsxLight(KsxEntity, RestoreEntity, LightEntity):
             brightness_step = None
             if self.dev.state.get("dimmable"):
                 bri = kwargs.get("brightness")
+                if bri is not None and self.dev.state.get("control_channel") is not None:
+                    raise HomeAssistantError("Grouped channel control does not encode brightness")
                 if bri is None:
                     brightness_step = int(self.dev.state.get("brightness_step", 1) or 1)
                 else:

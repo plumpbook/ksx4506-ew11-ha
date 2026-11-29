@@ -117,3 +117,22 @@ evidence used to distinguish silence from a transport fault.
 
 Local tests include real loopback TCP exchanges with a simulated wallpad. These
 do not replace a controlled real-EW11 smoke test before a production release.
+# Comparing retry opportunities
+
+Download the integration diagnostics and inspect `retry_feedback`. Up to 256
+recent command summaries are retained locally per entry across restarts.
+No raw packets, credentials, or additional diagnostic queries are needed.
+Times in `ms` are offsets from the command start (not physical actuation):
+`first_write`, `bundle_end`, first valid `ack`, `candidate` (a nonmatching
+status after the first bundle and before ACK), `early_retry`, `next_write`,
+and first matching `target`. Missing timestamps mean not observed.
+
+Only F7 light ON enables early retry, once, and only on an explicit OFF for
+the addressed channel. A successful control ACK suppresses acceleration;
+it does not prove power or brightness. A fresh matching status stops retries.
+Other F7 commands use `observe_only`; a nonmatch is a possible opportunity,
+not proof the device was OFF. Exclude mixed connections and guarded or
+single-round actions when comparing policies. If a target arrived without
+another write, a faster retry might only have added traffic. Compare similar
+targets and report failures as well as successes. Independent lux readings
+are still needed to establish lighting improvements.
