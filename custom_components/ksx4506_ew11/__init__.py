@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
@@ -15,6 +17,9 @@ from .registry_cleanup import (
 from .registry_bootstrap import async_restore_registry_devices_from_ha
 from .power_recovery import CONF_RECOVERY_POWER_SWITCH, async_configure_power_recovery
 from .discovery_setup import async_prepare_discovery, async_stop_discovery, start_discovery
+
+if TYPE_CHECKING:
+    from homeassistant.helpers.device_registry import DeviceEntry
 
 __all__ = (
     "_async_prune_legacy_outlet_group_registry_entries",
@@ -60,6 +65,37 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def _async_update_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device: DeviceEntry
+) -> bool:
+    """Allow HA to forget only a user-disabled peripheral owned by this entry."""
+    if device.disabled_by != "user" or device.config_entries != {entry.entry_id}:
+        return False
+    if len(device.identifiers) != 1:
+        return False
+    domain, key = next(iter(device.identifiers))
+    if domain != DOMAIN or key == entry.entry_id:
+        return False
+
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is not None:
+        devices = coordinator.registry.devices
+        base, sep, channel = key.rpartition("_ch")
+        if sep and channel.isdecimal() and base in devices:
+            parent = devices[base]
+            zones = parent.state.get("zones", [])
+            remaining = [z for z in zones if z.get("channel") != int(channel)]
+            if len(remaining) == len(zones):
+                return True
+            if remaining:
+                parent.state["zones"] = remaining
+            else:
+                devices.pop(base)
+        elif key in devices and not devices[key].state.get("zones"):
+            devices.pop(key)
+    return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
