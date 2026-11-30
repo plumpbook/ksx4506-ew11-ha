@@ -31,7 +31,11 @@ async def main():
                 for frame in codec.feed(data):
                     packets.append((frame.addr, frame.sub_id, frame.cmd, frame.payload))
                     assert frame.cmd == 0x01 and frame.payload == b''
-                    if mode[0] != 'silent':
+                    if mode[0] == 'meter':
+                        writer.write(codec.build_f7(0x30, 0x03, 0x81, b'\0' * 8))
+                        writer.write(codec.build_f7(0x30, 0x0F, 0x81, bytes.fromhex('00 001234 123456')))
+                        await writer.drain()
+                    elif mode[0] != 'silent':
                         cmd = 0xC1 if mode[0] == 'ack' else 0x81
                         writer.write(codec.build_f7(14, 17, cmd, b'\0\1\0\1'))
                         await writer.drain()
@@ -146,10 +150,18 @@ async def main():
             assert isinstance(co.registry, GuardedRegistry)
             assert not co.registry.guard.pending
             assert not any(event.action.startswith('admitted') for event in co.registry.guard.evidence.events)
+            mode[0] = 'meter'
+            response = await call('30/0F')
+            assert response['result'] == 'confirmed' and response['transmission_attempts'] == 1
+            assert response['decoded_meter_ids'] == ['01']
+            assert packets[4:] == [(0x30, 0x0F, 0x01, b'')]
+            assert co.registry.devices['3001_sensor'].state['total'] == 12345.6
+            assert '300F_sensor' not in co.registry.devices
+            clock[0] += 30
             # Cancellation while waiting must remove waiters and stop all owned work.
             mode[0] = 'silent'
             task = asyncio.create_task(call())
-            while len(packets) < 5:
+            while len(packets) < 6:
                 await asyncio.sleep(0)
             await co.async_stop()
             try:

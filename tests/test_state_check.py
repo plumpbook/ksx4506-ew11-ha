@@ -161,3 +161,59 @@ def test_expired_scheduled_check_never_enqueues_a_request():
         assert result['result'] == 'not_sent' and result['reason'] == 'deadline_expired'
         assert result['transmission_attempts'] == 0 and sent == []
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(('reply', 'expected'), [
+    (b'\0' + bytes.fromhex('001234123456') * 5, 'confirmed'),
+    (None, 'no_response'),
+    (b'', 'unrecognized_response'),
+    (b'\0' * 36, 'unrecognized_response'),
+    (b'\xff' * 6, 'unrecognized_response'),
+    (b'\x01' + b'\0' * 6, 'unrecognized_response'),
+])
+def test_whole_meter_read_is_single_scoped_and_validated(reply, expected):
+    async def scenario():
+        checker, co, _, health, sent = fixture()
+        mod = load_integration_module('devices.meter')
+        endpoint = (0x30, 0x0F)
+
+        async def read(addr, sub, cmd, payload, matcher, **kwargs):
+            sent.append((addr, sub, cmd, payload))
+            assert kwargs['max_attempts'] == 1 and kwargs['single_send']
+            frame = lambda s, c, d: SimpleNamespace(addr=addr, sub_id=s, cmd=c, payload=d)
+            assert not matcher(frame(3, 0x81, b'\0' * 8))
+            assert not matcher(frame(sub, 0x8F, b'\0\x1f'))
+            kwargs['query_receipt'].update(sent=True, transmission_attempts=1)
+            health.update(last_tx_at='now', last_tx_status='sent')
+            if reply is None:
+                return None
+            response = frame(sub, 0x81, reply)
+            assert matcher(response)
+            return response
+
+        co._async_send_f7_command_until_unlocked = read
+        result = await checker.check(endpoint)
+        assert result['result'] == expected and result['transmission_attempts'] == 1
+        assert sent == [(0x30, 0x0F, 0x01, b'')]
+        assert (await checker.check(endpoint))['result'] == 'cooldown'
+        assert not co.device_vitality._endpoints
+        if reply is not None:
+            assert result['response_payload_length'] == len(reply)
+            assert result['decoded_meter_ids'] == (['01', '02', '03', '04', '05']
+                                                   if expected == 'confirmed' else [])
+            if expected == 'unrecognized_response':
+                assert not mod.decode_meter_state(reply, sub_id=15, command_type=129)
+    asyncio.run(scenario())
+
+
+def test_whole_meter_without_active_metertype_or_removed_before_send():
+    async def scenario():
+        checker, _, _, _, sent = fixture()
+        endpoint = (0x30, 0x0F)
+        checker._targets = lambda: {(0x0E, 0x11), endpoint}
+        assert (await checker.check(endpoint))['result'] == 'unregistered'
+        targets = iter([{(0x30, 1)}, set()])
+        checker._targets = lambda: next(targets)
+        assert (await checker.check(endpoint))['result'] == 'unregistered'
+        assert not sent
+    asyncio.run(scenario())

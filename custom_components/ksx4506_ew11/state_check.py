@@ -9,6 +9,7 @@ import time
 from typing import Any, TYPE_CHECKING
 
 from .const import DOMAIN
+from .devices.meter import METER_DEVICE_ID, METER_TYPES, METER_TYPE_SUB_IDS, iter_meter_states
 from .ew11_health import state_query_connection_changed
 from .response_validation import valid_response_payload
 
@@ -18,12 +19,14 @@ if TYPE_CHECKING:
 CHECK_TIMEOUT = 2.0
 ENDPOINT_COOLDOWN = 30.0
 ENTRY_COOLDOWN = 5.0
+WHOLE_METER = (METER_DEVICE_ID, METER_TYPE_SUB_IDS["all"])
 _ENDPOINT = re.compile(r'^(?:0x)?([0-9a-f]{2})/(?:0x)?([0-9a-f]{2})$', re.IGNORECASE)
 _SUMMARIES = {
     'idle': '등록된 주소를 선택해 상태를 다시 확인하세요',
     'checking': '해당 주소의 상태 응답 확인 중',
     'confirmed': '유효 상태 응답 확인 · 실제 출력 보증 아님',
     'no_response': '상태 요청 송신 후 유효 응답 미확인 · 고장 확정 아님',
+    'unrecognized_response': '전체 계량 응답 수신 · 계량값 형식 또는 오류 바이트 확인 필요',
     'not_sent': '상태 요청을 송신하지 못함 · 장치 무응답 판정 아님',
     'transport_unconfirmed': '전송 완료를 확인하지 못함 · 장치 무응답 판정 아님',
     'busy': '제어 또는 다른 확인 처리 중 · 잠시 후 다시 확인하세요',
@@ -105,13 +108,22 @@ class StateCheck:
             outcomes[endpoint] = {**result, 'source': 'manual'}
         return self._publish(result)
 
+    def _target_error(self, endpoint: tuple[int, int]) -> str | None:
+        active = self._targets()
+        if endpoint == WHOLE_METER:
+            # The bus address is shared by the individual HA meters, not a device to register.
+            return None if any((METER_DEVICE_ID, sub) in active for sub in METER_TYPES) else 'unregistered'
+        if endpoint not in active:
+            return 'unregistered'
+        if endpoint not in self.coordinator._known_state_request_targets():
+            return 'unsupported'
+        return None
+
     async def check(self, endpoint: tuple[int, int]) -> dict[str, Any]:
         if not self._accepting:
             return self._publish(self._result('stopped', endpoint))
-        if endpoint not in self._targets():
-            return self._publish(self._result('unregistered', endpoint))
-        if endpoint not in self.coordinator._known_state_request_targets():
-            return self._publish(self._result('unsupported', endpoint))
+        if error := self._target_error(endpoint):
+            return self._publish(self._result(error, endpoint))
         if self._task is not None:
             return self._result('busy', endpoint)
         if self.coordinator._transaction_lock.locked():
@@ -146,6 +158,8 @@ class StateCheck:
         from .coordinator import _status_request_command, _status_response_command
 
         addr, sub_id = endpoint
+        whole_meter = endpoint == WHOLE_METER
+        receipt: dict[str, Any] = {}
         before = self.coordinator._client.health_report()
         try:
             async with asyncio.timeout_at(deadline):
@@ -154,8 +168,8 @@ class StateCheck:
                     return self._publish(self._result('stopped', endpoint))
                 if self.coordinator._transaction_lock.locked():
                     return self._publish(self._result('busy', endpoint))
-                if endpoint not in self._targets():
-                    return self._publish(self._result('unregistered', endpoint))
+                if error := self._target_error(endpoint):
+                    return self._publish(self._result(error, endpoint))
                 if asyncio.get_running_loop().time() >= deadline:
                     return self._completed(endpoint, self._result('not_sent', endpoint,
                         transmission_attempts=0, reason='deadline_expired'))
@@ -164,8 +178,9 @@ class StateCheck:
                         addr, sub_id, _status_request_command(addr), b'',
                         lambda frame: frame.addr == addr and frame.sub_id == sub_id
                         and frame.cmd == _status_response_command(addr)
-                        and valid_response_payload(frame.addr, frame.cmd, frame.payload),
-                        max_attempts=1, interval=0.5, single_send=True, deadline=deadline,
+                        and (whole_meter or valid_response_payload(frame.addr, frame.cmd, frame.payload)),
+                        max_attempts=1, interval=CHECK_TIMEOUT if whole_meter else 0.5,
+                        single_send=True, deadline=deadline, query_receipt=receipt,
                     )
         except TimeoutError:
             matched = None
@@ -181,11 +196,22 @@ class StateCheck:
                             - int(before.get('tx_write_attempts', 0)))
         sent = (after.get('last_tx_at') != before.get('last_tx_at')
                 and after.get('last_tx_status') == 'sent')
+        if whole_meter:
+            sent = bool(receipt.get('sent'))
+            transmissions = receipt.get('transmission_attempts', transmissions)
         connection_changed = state_query_connection_changed(before, after)
         result = ('connection_changed' if connection_changed and (sent or matched is not None)
-                  else 'confirmed' if matched is not None
+                  else 'confirmed' if matched is not None and (not whole_meter or sent)
                   else 'no_response' if sent else 'transport_unconfirmed' if transmissions else 'not_sent')
-        if result in {'confirmed', 'no_response'}:
+        extra = {}
+        if whole_meter and matched is not None:
+            data = matched.payload
+            decoded = iter_meter_states(data, sub_id=sub_id, command_type=matched.cmd)
+            extra = {'response_payload_length': len(data),
+                     'decoded_meter_ids': [f'{sub:02X}' for sub, _ in decoded]}
+            if not decoded and result == 'confirmed':
+                result = 'unrecognized_response'
+        if result in {'confirmed', 'no_response'} and not whole_meter:
             self.coordinator.device_vitality.record_probe(addr, sub_id, success=matched is not None)
         return self._completed(endpoint, self._result(result, endpoint,
             elapsed_seconds=round(self._clock() - started, 3),
@@ -193,7 +219,7 @@ class StateCheck:
             connected=after.get('connected'),
             disconnect_count=after.get('disconnect_count'),
             transmission_attempts=transmissions,
-            transport_status=after.get('last_tx_status') if sent or not matched else None))
+            transport_status=after.get('last_tx_status') if sent or not matched else None, **extra))
 
     async def stop(self) -> None:
         self._accepting = False

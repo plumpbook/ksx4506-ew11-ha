@@ -63,6 +63,8 @@ def decode_meter_state(
 
     if command_type != STATUS_RESPONSE:
         return {}
+    if sub_id == METER_TYPE_SUB_IDS["all"] and not _valid_whole_status(payload):
+        return {}
 
     if sub_id in METER_TYPES and len(payload) in (6, 7, 8):
         has_error = len(payload) in (7, 8)
@@ -85,6 +87,8 @@ def iter_meter_states(
     """Return individual meter states carried by a status response."""
 
     if command_type != STATUS_RESPONSE:
+        return []
+    if sub_id == METER_TYPE_SUB_IDS["all"] and not _valid_whole_status(payload):
         return []
 
     if sub_id in METER_TYPES and len(payload) in (6, 7, 8):
@@ -170,6 +174,15 @@ def _meter_data_without_error(payload: bytes) -> tuple[int | None, bytes]:
     if len(payload) % 6 and (len(payload) - 1) % 6 == 0:
         return payload[0], payload[1:]
     return None, payload
+
+
+def _valid_whole_status(payload: bytes) -> bool:
+    error, data = _meter_data_without_error(payload)
+    return (
+        error in (None, 0) and 0 < len(data) <= 6 * len(METER_WHOLE_ORDER)
+        and len(data) % 6 == 0
+        and all((byte >> 4) <= 9 and (byte & 15) <= 9 for byte in data)
+    )
 
 
 def _decode_meter_values(

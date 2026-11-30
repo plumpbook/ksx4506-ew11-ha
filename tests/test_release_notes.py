@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _release_note_versions() -> set[str]:
     text = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
-    return set(re.findall(r"^## (v\d+\.\d+\.\d+)\s*$", text, flags=re.MULTILINE))
+    return set(re.findall(r"^## (v\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?)\s*$", text, flags=re.MULTILINE))
 
 
 def _local_release_tags() -> set[str]:
