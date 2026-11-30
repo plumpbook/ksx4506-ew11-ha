@@ -22,6 +22,9 @@ ENDPOINT_COOLDOWN = 30.0
 ENTRY_COOLDOWN = 5.0
 WHOLE_METER = (METER_DEVICE_ID, METER_TYPE_SUB_IDS["all"])
 METER_SEQUENCE = (0x0F, 1, 2, 3, 4, 5)
+CADENCE_METERS = (1, 2, 4)
+CADENCE_ROUNDS = 30
+CADENCE_PERIOD = 10.0
 _ENDPOINT = re.compile(r'^(?:0x)?([0-9a-f]{2})/(?:0x)?([0-9a-f]{2})$', re.IGNORECASE)
 _SUMMARIES = {
     'idle': '등록된 주소를 선택해 상태를 다시 확인하세요',
@@ -79,6 +82,7 @@ class StateCheck:
         self._clock = clock
         self._accepting = False
         self._meter_sequence_used = False
+        self._cadence_report: dict[str, Any] | None = None
         self.observe_meter: Callable[[KsFrame], None] | None = None
         self._task: asyncio.Task[dict[str, Any]] | None = None
         self._accepted_at: dict[tuple[int, int], float] = {}
@@ -225,11 +229,18 @@ class StateCheck:
             transmission_attempts=transmissions,
             transport_status=after.get('last_tx_status') if sent or not matched else None, **extra))
 
-    async def meter_sequence(self) -> dict[str, Any]:
+    def cadence_report(self) -> dict[str, Any]:
+        return self._cadence_report or {'result': 'idle'}
+
+    async def meter_sequence(self, *, cadence: bool = False) -> dict[str, Any]:
         co = self.coordinator
-        if (not self._accepting or self._meter_sequence_used or self._task is not None
+        if cadence and self._cadence_report is not None:
+            return self.cadence_report()
+        if (not self._accepting or (not cadence and self._meter_sequence_used) or self._task is not None
                 or co._transaction_lock.locked() or self._target_error(WHOLE_METER)):
             return {'result': 'not_started'}
+        if cadence and not {(METER_DEVICE_ID, sub) for sub in CADENCE_METERS} <= self._targets():
+            return {'result': 'unregistered'}
         before = co._client.health_report()
         if not before.get('connected') or not before.get('running'):
             return {'result': 'disconnected'}
@@ -237,14 +248,17 @@ class StateCheck:
         if self._entry_accepted_at is not None and now - self._entry_accepted_at < ENTRY_COOLDOWN:
             return {'result': 'cooldown'}
         self._entry_accepted_at = now
-        self._meter_sequence_used = True
-        self._task = asyncio.create_task(self._run_meter_sequence(before))
+        if cadence:
+            self._cadence_report = {'result': 'starting'}
+        else:
+            self._meter_sequence_used = True
+        self._task = asyncio.create_task(self._run_meter_sequence(before, cadence=cadence))
         try:
             return await self._task
         finally:
             self._task = None
 
-    async def _run_meter_sequence(self, before: dict[str, Any]) -> dict[str, Any]:
+    async def _run_meter_sequence(self, before: dict[str, Any], *, cadence: bool) -> dict[str, Any]:
         co = self.coordinator
         loop = asyncio.get_running_loop()
         started = loop.time()
@@ -254,22 +268,47 @@ class StateCheck:
         def observe(frame: KsFrame) -> None:
             nonlocal dropped
             if frame.addr == METER_DEVICE_ID:
+                if cadence and (frame.sub_id not in CADENCE_METERS or frame.cmd != 0x81):
+                    return
                 if len(rx) >= 512:
                     dropped += 1
                     return
-                rx.append({'ms': round(1000 * (loop.time() - started)),
-                           'sub': f'{frame.sub_id:02X}', 'cmd': f'{frame.cmd:02X}',
-                           'length': len(frame.payload)})
-        report = {'started_at': datetime.now(timezone.utc).isoformat(), 'tx': tx, 'rx': rx}
+                row: dict[str, Any] = {'ms': round(1000 * (loop.time() - started)),
+                                       'sub': f'{frame.sub_id:02X}', 'cmd': f'{frame.cmd:02X}',
+                                       'length': len(frame.payload)}
+                if cadence:
+                    payload = frame.payload
+                    data = payload if len(payload) == 6 else payload[1:]
+                    if (len(payload) in (6, 7, 8) and (len(payload) == 6 or payload[0] == 0)
+                            and all(b >> 4 <= 9 and b & 15 <= 9 for b in data)):
+                        values = iter_meter_states(payload, sub_id=frame.sub_id, command_type=frame.cmd)
+                        if values:
+                            row.update(instant=values[0][1]['instant'], total=values[0][1]['total'])
+                rx.append(row)
+        report: dict[str, Any] = {'started_at': datetime.now(timezone.utc).isoformat(), 'tx': tx, 'rx': rx}
+        if cadence:
+            self._cadence_report = report
+            report['result'] = 'running'
         self.observe_meter = observe
         result = 'completed'
         try:
-            for sub in METER_SEQUENCE:
+            targets = CADENCE_METERS * CADENCE_ROUNDS if cadence else METER_SEQUENCE
+            for i, sub in enumerate(targets):
+                if cadence:
+                    due = started + i * CADENCE_PERIOD / len(CADENCE_METERS)
+                    await asyncio.sleep(max(0.0, due - loop.time()))
+                    if loop.time() - due >= CADENCE_PERIOD / len(CADENCE_METERS):
+                        result = 'schedule_overrun'
+                        break
                 health = co._client.health_report()
                 if not health.get('connected') or state_query_connection_changed(before, health):
                     result = 'connection_changed'
                     break
                 if co._transaction_lock.locked():
+                    if cadence:
+                        tx.append({'sub': f'{sub:02X}', 'ms': round(1000 * (loop.time() - started)),
+                                   'sent': False, 'skipped': 'busy'})
+                        continue
                     result = 'busy'
                     break
                 async with co._transaction_lock:
@@ -283,15 +322,21 @@ class StateCheck:
                     if not row['sent']:
                         result = 'send_not_confirmed'
                         break
-                if sub != METER_SEQUENCE[-1]:
+                if not cadence and sub != METER_SEQUENCE[-1]:
                     await asyncio.sleep(0.2)
-            await asyncio.sleep(5)
+            if cadence and result == 'completed':
+                await asyncio.sleep(max(0.0, started + CADENCE_ROUNDS * CADENCE_PERIOD - loop.time()))
+            elif not cadence:
+                await asyncio.sleep(5)
         except (TimeoutError, OSError):
             result = 'send_not_confirmed'
         finally:
             self.observe_meter = None
-        return {**report, 'result': result, 'dropped': dropped,
-                'connection_changed': state_query_connection_changed(before, co._client.health_report())}
+            if cadence:
+                report['result'] = 'stopped'
+        report.update(result=result, dropped=dropped, elapsed_s=round(loop.time() - started, 3),
+                      connection_changed=state_query_connection_changed(before, co._client.health_report()))
+        return report
 
     async def stop(self) -> None:
         self._accepting = False
@@ -336,3 +381,15 @@ def register_state_check_service(hass) -> None:
 
     hass.services.async_register(DOMAIN, 'check_meter_sequence', meter_sequence,
         schema=vol.Schema({vol.Required('entry_id'): str}), supports_response=SupportsResponse.ONLY)
+
+    async def meter_cadence(call: ServiceCall) -> dict[str, Any]:
+        co = hass.data.get(DOMAIN, {}).get(call.data['entry_id'])
+        if co is None:
+            raise ServiceValidationError('실행 중인 EW11 통합을 선택하세요.')
+        if call.data.get('report_only'):
+            return co.state_check.cadence_report()
+        return await co.state_check.meter_sequence(cadence=True)
+
+    hass.services.async_register(DOMAIN, 'measure_meter_cadence', meter_cadence,
+        schema=vol.Schema({vol.Required('entry_id'): str, vol.Optional('report_only'): bool}),
+        supports_response=SupportsResponse.ONLY)

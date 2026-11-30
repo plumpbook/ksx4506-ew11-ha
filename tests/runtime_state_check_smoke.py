@@ -4,6 +4,7 @@ from pathlib import Path
 import socket
 import tempfile
 from types import MappingProxyType
+from unittest.mock import patch
 
 from homeassistant.config_entries import ConfigEntries, ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -177,10 +178,33 @@ async def main():
             assert await replay() == {'result': 'not_started'}
             assert len(packets) == 11 and co.state_check.observe_meter is None
             clock[0] += 30
+            async def cadence(report_only=False):
+                return await hass.services.async_call(DOMAIN, 'measure_meter_cadence',
+                    {'entry_id': entry.entry_id, 'report_only': report_only},
+                    blocking=True, return_response=True)
+            assert await cadence(True) == {'result': 'idle'}
+            assert await cadence() == {'result': 'unregistered'}
+            for sub in (2, 4):
+                key = f'30{sub:02X}_sensor'
+                dev = devices.async_get_or_create(config_entry_id=entry.entry_id, identifiers={(DOMAIN, key)})
+                entities.async_get_or_create('sensor', DOMAIN, f'ksx4506_{key}',
+                    config_entry=entry, device_id=dev.id)
+                co.registry.devices[key] = DeviceState(key=key, addr=48, sub_id=sub, kind='sensor', state={})
+            mod = 'custom_components.ksx4506_ew11.state_check'
+            with patch(f'{mod}.CADENCE_PERIOD', 0.6), patch(f'{mod}.CADENCE_ROUNDS', 2):
+                measure = await cadence()
+            assert measure is not None and measure['result'] == 'completed'
+            assert packets[11:] == [(48, sub, 1, b'') for sub in (1, 2, 4, 1, 2, 4)]
+            reads = measure['rx']
+            assert isinstance(reads, list) and len(reads) == 2
+            assert all(isinstance(r, dict) and r['sub'] == '04' and r['total'] == 12345.6 for r in reads)
+            assert await cadence(True) == measure and await cadence() == measure
+            assert len(packets) == 17 and co.state_check.observe_meter is None
+            clock[0] += 30
             # Cancellation while waiting must remove waiters and stop all owned work.
             mode[0] = 'silent'
             task = asyncio.create_task(call())
-            while len(packets) < 12:
+            while len(packets) < 18:
                 await asyncio.sleep(0)
             await co.async_stop()
             try:

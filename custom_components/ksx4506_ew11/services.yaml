@@ -24,6 +24,20 @@ check_meter_sequence:
       selector:
         config_entry:
           integration: ksx4506_ew11
+measure_meter_cadence:
+  name: 계량값 변화 간격 측정
+  description: 활성 수도·가스·온수의 순간값과 누적값을 각각 10초마다 5분 동안만 읽습니다. 제어 중에는 건너뛰며 통합을 다시 로드하기 전에는 재실행하지 않습니다.
+  fields:
+    entry_id:
+      name: EW11 통합
+      required: true
+      selector:
+        config_entry:
+          integration: ksx4506_ew11
+    report_only:
+      name: 송신 없이 측정 결과만 조회
+      selector:
+        boolean:
 review_discovery:
   name: Review discovery candidate
   description: Approve a verified new candidate or reject it for 24 hours. Never deletes registered devices.

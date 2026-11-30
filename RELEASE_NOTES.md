@@ -1,5 +1,9 @@
 # Release Notes
 
+## v0.2.44b3
+
+- Add a manual, five-minute sampling diagnostic limited to the three active water, gas and hot-water meters. It compares returned readings without turning on permanent polling.
+
 ## v0.2.44b2
 
 - Add an opt-in, once-per-load replay of the historical six meter reads. It reports individual transport writes and decoded frame headers without exposing payloads or enabling startup polling.
