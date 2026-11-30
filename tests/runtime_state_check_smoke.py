@@ -32,7 +32,14 @@ async def main():
                 for frame in codec.feed(data):
                     packets.append((frame.addr, frame.sub_id, frame.cmd, frame.payload))
                     assert frame.cmd == 0x01 and frame.payload == b''
-                    if mode[0] == 'sequence':
+                    if mode[0] == 'water':
+                        packet = codec.build_f7(48, 1, 129, bytes(8))
+                        writer.write(packet[:3])
+                        await writer.drain()
+                        await asyncio.sleep(.01)
+                        writer.write(packet[3:])
+                        await writer.drain()
+                    elif mode[0] == 'sequence':
                         if frame.sub_id == 4:
                             writer.write(codec.build_f7(0x30, 4, 0x81, bytes.fromhex('00 001234 123456')))
                             await writer.drain()
@@ -200,11 +207,18 @@ async def main():
             assert all(isinstance(r, dict) and r['sub'] == '04' and r['total'] == 12345.6 for r in reads)
             assert await cadence(True) == measure and await cadence() == measure
             assert len(packets) == 17 and co.state_check.observe_meter is None
+            mode[0] = 'water'
+            with patch('custom_components.ksx4506_ew11.water_timing.ARMS', (-1, 0)):
+                timing = await co.state_check.water_timing(False)
+            assert timing['result'] == 'completed' and timing['wire'][0]['valid']
+            assert len(timing['parsed']) == 1 and timing['tx'][1]['skip'] == 'no_reference'
+            assert await co.state_check.water_timing(False) == timing
+            assert packets[17:] == [(48, 1, 1, b'')]
             clock[0] += 30
             # Cancellation while waiting must remove waiters and stop all owned work.
             mode[0] = 'silent'
             task = asyncio.create_task(call())
-            while len(packets) < 18:
+            while len(packets) < 19:
                 await asyncio.sleep(0)
             await co.async_stop()
             try:

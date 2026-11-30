@@ -1,5 +1,9 @@
 # Release Notes
 
+## v0.2.44b4
+
+- Compare water-query timing against electricity replies and count checksum-valid water responses before parsing. Manual, finite test only.
+
 ## v0.2.44b3
 
 - Add a manual, five-minute sampling diagnostic limited to the three active water, gas and hot-water meters. It compares returned readings without turning on permanent polling.

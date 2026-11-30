@@ -82,6 +82,7 @@ class StateCheck:
         self._clock = clock
         self._accepting = False
         self._meter_sequence_used = False
+        self._water_report: dict[str, Any] = {'result': 'idle'}
         self._cadence_report: dict[str, Any] | None = None
         self.observe_meter: Callable[[KsFrame], None] | None = None
         self._task: asyncio.Task[dict[str, Any]] | None = None
@@ -231,6 +232,20 @@ class StateCheck:
 
     def cadence_report(self) -> dict[str, Any]:
         return self._cadence_report or {'result': 'idle'}
+
+    async def water_timing(self, report_only: bool) -> dict[str, Any]:
+        from .water_timing import measure
+        if report_only or self._water_report['result'] != 'idle':
+            return self._water_report
+        if (not self._accepting or self._task or (48, 1) not in self._targets()
+                or not self.coordinator._client.health_report().get('connected')):
+            return {'result': 'not_started'}
+        self._water_report['result'] = 'starting'
+        self._task = asyncio.create_task(measure(self, self._water_report))
+        try:
+            return await self._task
+        finally:
+            self._task = None
 
     async def meter_sequence(self, *, cadence: bool = False) -> dict[str, Any]:
         co = self.coordinator
@@ -391,5 +406,15 @@ def register_state_check_service(hass) -> None:
         return await co.state_check.meter_sequence(cadence=True)
 
     hass.services.async_register(DOMAIN, 'measure_meter_cadence', meter_cadence,
+        schema=vol.Schema({vol.Required('entry_id'): str, vol.Optional('report_only'): bool}),
+        supports_response=SupportsResponse.ONLY)
+
+    async def timing(call: ServiceCall) -> dict[str, Any]:
+        co = hass.data.get(DOMAIN, {}).get(call.data['entry_id'])
+        if co is None:
+            raise ServiceValidationError('Select a running integration entry.')
+        return await co.state_check.water_timing(call.data.get('report_only', False))
+
+    hass.services.async_register(DOMAIN, 'measure_water_timing', timing,
         schema=vol.Schema({vol.Required('entry_id'): str, vol.Optional('report_only'): bool}),
         supports_response=SupportsResponse.ONLY)

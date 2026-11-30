@@ -50,6 +50,7 @@ class Ew11Client:
         self._retry = retry
         self._codec = codec
         self._on_frame = on_frame
+        self.observe_water_input: Callable[[bytes], None] | None = None
         self._rx_stale_after = max(float(rx_stale_after), timeout)
         self._rx_reconnect_after = max(
             float(DEFAULT_RX_RECONNECT_AFTER),
@@ -313,6 +314,8 @@ class Ew11Client:
 
                     _LOGGER.debug("EW11 RX chunk len=%d", len(data))
                     self._expire_partial_frame()
+                    if self.observe_water_input:
+                        self.observe_water_input(data)
                     frames = self._codec.feed(data)
                     if not frames and not self._codec.has_pending_frame:
                         self._unvalidated_rx = True

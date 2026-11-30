@@ -38,6 +38,18 @@ measure_meter_cadence:
       name: 송신 없이 측정 결과만 조회
       selector:
         boolean:
+measure_water_timing:
+  name: Water meter timing comparison
+  description: One bounded read-only trial comparing unsynchronized and electricity-referenced water reads.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: ksx4506_ew11
+    report_only:
+      selector:
+        boolean:
 review_discovery:
   name: Review discovery candidate
   description: Approve a verified new candidate or reject it for 24 hours. Never deletes registered devices.
