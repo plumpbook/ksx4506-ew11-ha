@@ -8,7 +8,7 @@ import time
 from .state_check import eligible_targets
 
 OPTION = 'poll_water_gas_hot_water'
-SUBS = (1, 2, 4)
+SUBS = (1, 2, 4, 5)
 SLOT = 10 / len(SUBS)
 REPLY_WAIT = 1.35
 # Shift only the hot-water slot; never add a request or move the cycle anchor.
@@ -82,7 +82,9 @@ class MeterPoll:
                                              if dev.addr == 48 and dev.sub_id == sub})
             index += 1
             due += SLOT
-            if due < loop.time():
+            # A second response wait may slightly overrun one slot. Keep the
+            # cycle anchor unless an entire subsequent slot was missed.
+            if due + SLOT < loop.time():
                 due = loop.time() + SLOT
 
     async def poll(self, sub, row):

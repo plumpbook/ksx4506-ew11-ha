@@ -43,7 +43,7 @@ def test_only_exhausted_hot_water_poll_moves_next_hot_water_slot():
 
         async def poll_once(sub, row):
             row['result'], row['sends'] = next(outcomes) if sub == 4 else ('no_response', 2)
-            if len(poll.records) == 17:
+            if len(poll.records) == 23:
                 done.set()
 
         with patch.object(poll, 'poll', poll_once), patch.object(mp, 'SLOT', .005), patch.object(
@@ -54,7 +54,7 @@ def test_only_exhausted_hot_water_poll_moves_next_hot_water_slot():
                 await asyncio.wait_for(done.wait(), 2)
             finally:
                 await poll.stop()
-        assert [r['sub'] for r in poll.records] == [1, 2, 4] * 6
+        assert [r['sub'] for r in poll.records] == [1, 2, 4, 5] * 6
         assert [r['phase_ms'] for r in poll.records if r['sub'] == 4] == [0, 1, 1, 1, 2, 0]
         assert all('phase_ms' not in r for r in poll.records if r['sub'] != 4)
 

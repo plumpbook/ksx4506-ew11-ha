@@ -1,5 +1,9 @@
 # Release Notes
 
+## v0.2.44b7
+
+- Include active heat meters in the opt-in ten-second utility polling cycle with at most one retry. Leave meter decoding and stored statistics unchanged.
+
 ## v0.2.44b6
 
 - Shift the next hot-water read by a bounded offset after two unanswered requests. Keep the ten-second schedule and single retry; report the chosen offset in diagnostics.
