@@ -153,6 +153,8 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._transaction_lock = asyncio.Lock()
         self.recovery = CommandRecovery(self._publish_registry_state)
         self.state_check = StateCheck(self)
+        from .meter_poll import MeterPoll, OPTION
+        self.meter_poll = MeterPoll(self) if config.get(OPTION, False) else None
         self.state_query_results: dict[tuple[int, int], dict[str, Any]] = {}
         self.hub_recovery = HubRecoveryPolicy()
         self._recovery_task: asyncio.Task[None] | None = None
@@ -215,10 +217,14 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.recovery.resume()
         self.state_check.resume()
         await self._client.start()
+        if poll := getattr(self, 'meter_poll', None):
+            poll.start()
         if self._recovery_task is None or self._recovery_task.done():
             self._recovery_task = asyncio.create_task(HubRecovery(self).run())
 
     async def async_stop(self) -> None:
+        if poll := getattr(self, 'meter_poll', None):
+            await poll.stop()
         self.link_inspection = inspection_monitoring_report("stopped")
         self._publish_registry_state()
         check = getattr(self, 'state_check', None)
@@ -244,6 +250,8 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             persistent_notification.async_dismiss(self.hass, self.recovery_notification_id)
 
     async def _on_frame(self, frame: KsFrame) -> None:
+        if frame.addr == METER_DEVICE_ID and (poll := getattr(self, 'meter_poll', None)):
+            poll.observe(frame)
         if frame.addr == METER_DEVICE_ID and (observe := getattr(
                 getattr(self, 'state_check', None), 'observe_meter', None)):
             observe(frame)

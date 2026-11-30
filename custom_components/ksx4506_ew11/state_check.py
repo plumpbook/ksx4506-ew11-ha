@@ -418,3 +418,11 @@ def register_state_check_service(hass) -> None:
     hass.services.async_register(DOMAIN, 'measure_water_timing', timing,
         schema=vol.Schema({vol.Required('entry_id'): str, vol.Optional('report_only'): bool}),
         supports_response=SupportsResponse.ONLY)
+
+    async def poll_report(call: ServiceCall) -> dict[str, Any]:
+        co = hass.data.get(DOMAIN, {}).get(call.data['entry_id'])
+        poll = getattr(co, 'meter_poll', None)
+        return poll.report() if poll else {'running': False}
+
+    hass.services.async_register(DOMAIN, 'meter_poll_report', poll_report,
+        schema=vol.Schema({vol.Required('entry_id'): str}), supports_response=SupportsResponse.ONLY)

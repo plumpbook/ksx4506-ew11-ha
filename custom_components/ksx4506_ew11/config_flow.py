@@ -169,8 +169,10 @@ def _user_schema(defaults: Mapping[str, Any] | None = None) -> vol.Schema:
 
 
 def _options_schema(config: Mapping[str, Any]) -> vol.Schema:
+    from .meter_poll import OPTION
     return vol.Schema(
         {
+            vol.Optional(OPTION, default=config.get(OPTION, False)): bool,
             vol.Optional(
                 CONF_RECOVERY_POWER_SWITCH,
                 default=config.get(CONF_RECOVERY_POWER_SWITCH, ""),

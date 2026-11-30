@@ -50,6 +50,15 @@ measure_water_timing:
     report_only:
       selector:
         boolean:
+meter_poll_report:
+  name: 계량 자동 조회 결과
+  description: 추가 송신 없이 최근 조회 결과를 확인합니다.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: ksx4506_ew11
 review_discovery:
   name: Review discovery candidate
   description: Approve a verified new candidate or reject it for 24 hours. Never deletes registered devices.

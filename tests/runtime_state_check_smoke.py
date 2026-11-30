@@ -214,11 +214,22 @@ async def main():
             assert len(timing['parsed']) == 1 and timing['tx'][1]['skip'] == 'no_reference'
             assert await co.state_check.water_timing(False) == timing
             assert packets[17:] == [(48, 1, 1, b'')]
+            from custom_components.ksx4506_ew11.meter_poll import MeterPoll
+            co.meter_poll = MeterPoll(co)
+            with patch('custom_components.ksx4506_ew11.meter_poll.SLOT', .65), patch(
+                    'custom_components.ksx4506_ew11.meter_poll.REPLY_WAIT', .16):
+                co.meter_poll.start()
+                async with asyncio.timeout(8):
+                    while len(co.meter_poll.records) < 3:
+                        await asyncio.sleep(.01)
+                await co.meter_poll.stop()
+            assert packets[18:] == [(48, sub, 1, b'') for sub in (1, 2, 2, 4, 4)]
+            assert [r['result'] for r in co.meter_poll.records] == ['response', 'no_response', 'no_response']
             clock[0] += 30
             # Cancellation while waiting must remove waiters and stop all owned work.
             mode[0] = 'silent'
             task = asyncio.create_task(call())
-            while len(packets) < 19:
+            while len(packets) < 24:
                 await asyncio.sleep(0)
             await co.async_stop()
             try:

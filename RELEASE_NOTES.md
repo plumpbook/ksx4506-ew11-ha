@@ -1,5 +1,9 @@
 # Release Notes
 
+## v0.2.44b5
+
+- Opt in per bridge to staggered ten-second water, gas and hot-water reads. Each active meter gets at most one retry for a missing response; response waits do not block controls.
+
 ## v0.2.44b4
 
 - Compare water-query timing against electricity replies and count checksum-valid water responses before parsing. Manual, finite test only.

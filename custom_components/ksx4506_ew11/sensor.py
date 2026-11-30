@@ -201,7 +201,7 @@ class KsxMeterInstantSensor(KsxEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        return _meter_attributes(self.dev.state)
+        return _meter_reading_attributes(self)
 
 
 class KsxMeterTotalSensor(KsxEntity, SensorEntity):
@@ -229,7 +229,7 @@ class KsxMeterTotalSensor(KsxEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        return _meter_attributes(self.dev.state)
+        return _meter_reading_attributes(self)
 
 
 class KsxUnknownDiagnostic(KsxEntity, SensorEntity):
@@ -247,6 +247,14 @@ class KsxUnknownDiagnostic(KsxEntity, SensorEntity):
             for key, value in self.dev.state.items()
             if key not in {"value_hex"}
         }
+
+
+def _meter_reading_attributes(entity):
+    attrs = _meter_attributes(entity.dev.state)
+    poll = getattr(entity.coordinator, 'meter_poll', None)
+    if poll and entity.sub_id in poll.events:
+        attrs.update(poll.freshness(entity.sub_id))
+    return attrs
 
 
 def _meter_attributes(state):
