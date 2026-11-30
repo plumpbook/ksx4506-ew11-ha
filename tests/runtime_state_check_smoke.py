@@ -152,6 +152,7 @@ async def main():
             assert not any(event.action.startswith('admitted') for event in co.registry.guard.evidence.events)
             mode[0] = 'meter'
             response = await call('30/0F')
+            assert response is not None
             assert response['result'] == 'confirmed' and response['transmission_attempts'] == 1
             assert response['decoded_meter_ids'] == ['01']
             assert packets[4:] == [(0x30, 0x0F, 0x01, b'')]

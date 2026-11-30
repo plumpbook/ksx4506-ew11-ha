@@ -31,6 +31,7 @@ async def main():
         old, drop = members[1]
         assert not await async_remove_config_entry_device(hass, entry, active)
         old = devices.async_update_device(old.id, disabled_by=dr.DeviceEntryDisabler.USER)
+        assert old is not None
         assert await async_remove_config_entry_device(hass, entry, old)
         devices.async_remove_device(old.id)
         await hass.async_block_till_done()
