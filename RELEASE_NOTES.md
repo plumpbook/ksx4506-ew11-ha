@@ -1,5 +1,9 @@
 # Release Notes
 
+## v0.2.44b6
+
+- Shift the next hot-water read by a bounded offset after two unanswered requests. Keep the ten-second schedule and single retry; report the chosen offset in diagnostics.
+
 ## v0.2.44b5
 
 - Opt in per bridge to staggered ten-second water, gas and hot-water reads. Each active meter gets at most one retry for a missing response; response waits do not block controls.

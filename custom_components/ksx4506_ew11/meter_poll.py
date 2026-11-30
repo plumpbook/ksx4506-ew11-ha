@@ -11,6 +11,8 @@ OPTION = 'poll_water_gas_hot_water'
 SUBS = (1, 2, 4)
 SLOT = 10 / len(SUBS)
 REPLY_WAIT = 1.35
+# Shift only the hot-water slot; never add a request or move the cycle anchor.
+HOT_WATER_OFFSETS = (0.0, 0.12, 0.24)
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -58,10 +60,14 @@ class MeterPoll:
     async def run(self):
         loop = asyncio.get_running_loop()
         due, index = loop.time(), 0
+        hot_phase = 0
         while True:
-            await asyncio.sleep(max(0, due - loop.time()))
             sub = SUBS[index % len(SUBS)]
+            offset = HOT_WATER_OFFSETS[hot_phase] if sub == 4 else 0.0
+            await asyncio.sleep(max(0, due + offset - loop.time()))
             row = {'at': time.time(), 'sub': sub, 'sends': 0, 'result': 'pending'}
+            if sub == 4:
+                row['phase_ms'] = round(offset * 1000)
             try:
                 await self.poll(sub, row)
             except (TimeoutError, OSError):
@@ -69,6 +75,8 @@ class MeterPoll:
             except Exception:  # noqa: BROAD_EXCEPT_OK - keep the polling task alive
                 row['result'] = 'error'
                 _LOGGER.exception('Meter read failed for sub %02X', sub)
+            if sub == 4 and row['result'] == 'no_response' and row['sends'] == 2:
+                hot_phase = (hot_phase + 1) % len(HOT_WATER_OFFSETS)
             self.records.append(row)
             self.co._publish_registry_state({key for key, dev in self.co.registry.devices.items()
                                              if dev.addr == 48 and dev.sub_id == sub})
