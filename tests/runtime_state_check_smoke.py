@@ -31,7 +31,11 @@ async def main():
                 for frame in codec.feed(data):
                     packets.append((frame.addr, frame.sub_id, frame.cmd, frame.payload))
                     assert frame.cmd == 0x01 and frame.payload == b''
-                    if mode[0] == 'meter':
+                    if mode[0] == 'sequence':
+                        if frame.sub_id == 4:
+                            writer.write(codec.build_f7(0x30, 4, 0x81, bytes.fromhex('00 001234 123456')))
+                            await writer.drain()
+                    elif mode[0] == 'meter':
                         writer.write(codec.build_f7(0x30, 0x03, 0x81, b'\0' * 8))
                         writer.write(codec.build_f7(0x30, 0x0F, 0x81, bytes.fromhex('00 001234 123456')))
                         await writer.drain()
@@ -159,10 +163,24 @@ async def main():
             assert co.registry.devices['3001_sensor'].state['total'] == 12345.6
             assert '300F_sensor' not in co.registry.devices
             clock[0] += 30
+            mode[0] = 'sequence'
+            async def replay():
+                return await hass.services.async_call(DOMAIN, 'check_meter_sequence',
+                    {'entry_id': entry.entry_id}, blocking=True, return_response=True)
+            replay_result = await replay()
+            assert replay_result is not None and replay_result['result'] == 'completed'
+            tx, rx = replay_result['tx'], replay_result['rx']
+            assert isinstance(tx, list) and isinstance(rx, list)
+            assert all(isinstance(row, dict) and row['sent'] for row in tx)
+            assert packets[5:] == [(0x30, sub, 1, b'') for sub in (15, 1, 2, 3, 4, 5)]
+            assert [(row['sub'], row['cmd']) for row in rx if isinstance(row, dict)] == [('04', '81')]
+            assert await replay() == {'result': 'not_started'}
+            assert len(packets) == 11 and co.state_check.observe_meter is None
+            clock[0] += 30
             # Cancellation while waiting must remove waiters and stop all owned work.
             mode[0] = 'silent'
             task = asyncio.create_task(call())
-            while len(packets) < 6:
+            while len(packets) < 12:
                 await asyncio.sleep(0)
             await co.async_stop()
             try:

@@ -244,6 +244,9 @@ class Ksx4506Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             persistent_notification.async_dismiss(self.hass, self.recovery_notification_id)
 
     async def _on_frame(self, frame: KsFrame) -> None:
+        if frame.addr == METER_DEVICE_ID and (observe := getattr(
+                getattr(self, 'state_check', None), 'observe_meter', None)):
+            observe(frame)
         _LOGGER.debug(
             "RX frame dev=0x%02X sub=0x%02X cmd=0x%02X len=%d",
             frame.addr,

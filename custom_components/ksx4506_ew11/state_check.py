@@ -11,6 +11,7 @@ from typing import Any, TYPE_CHECKING
 from .const import DOMAIN
 from .devices.meter import METER_DEVICE_ID, METER_TYPES, METER_TYPE_SUB_IDS, iter_meter_states
 from .ew11_health import state_query_connection_changed
+from .protocol_types import KsFrame
 from .response_validation import valid_response_payload
 
 if TYPE_CHECKING:
@@ -20,6 +21,7 @@ CHECK_TIMEOUT = 2.0
 ENDPOINT_COOLDOWN = 30.0
 ENTRY_COOLDOWN = 5.0
 WHOLE_METER = (METER_DEVICE_ID, METER_TYPE_SUB_IDS["all"])
+METER_SEQUENCE = (0x0F, 1, 2, 3, 4, 5)
 _ENDPOINT = re.compile(r'^(?:0x)?([0-9a-f]{2})/(?:0x)?([0-9a-f]{2})$', re.IGNORECASE)
 _SUMMARIES = {
     'idle': '등록된 주소를 선택해 상태를 다시 확인하세요',
@@ -76,6 +78,8 @@ class StateCheck:
         self._targets = targets or (lambda: eligible_targets(coordinator))
         self._clock = clock
         self._accepting = False
+        self._meter_sequence_used = False
+        self.observe_meter: Callable[[KsFrame], None] | None = None
         self._task: asyncio.Task[dict[str, Any]] | None = None
         self._accepted_at: dict[tuple[int, int], float] = {}
         self._entry_accepted_at: float | None = None
@@ -221,6 +225,74 @@ class StateCheck:
             transmission_attempts=transmissions,
             transport_status=after.get('last_tx_status') if sent or not matched else None, **extra))
 
+    async def meter_sequence(self) -> dict[str, Any]:
+        co = self.coordinator
+        if (not self._accepting or self._meter_sequence_used or self._task is not None
+                or co._transaction_lock.locked() or self._target_error(WHOLE_METER)):
+            return {'result': 'not_started'}
+        before = co._client.health_report()
+        if not before.get('connected') or not before.get('running'):
+            return {'result': 'disconnected'}
+        now = self._clock()
+        if self._entry_accepted_at is not None and now - self._entry_accepted_at < ENTRY_COOLDOWN:
+            return {'result': 'cooldown'}
+        self._entry_accepted_at = now
+        self._meter_sequence_used = True
+        self._task = asyncio.create_task(self._run_meter_sequence(before))
+        try:
+            return await self._task
+        finally:
+            self._task = None
+
+    async def _run_meter_sequence(self, before: dict[str, Any]) -> dict[str, Any]:
+        co = self.coordinator
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        tx: list[dict[str, Any]] = []
+        rx: list[dict[str, Any]] = []
+        dropped = 0
+        def observe(frame: KsFrame) -> None:
+            nonlocal dropped
+            if frame.addr == METER_DEVICE_ID:
+                if len(rx) >= 512:
+                    dropped += 1
+                    return
+                rx.append({'ms': round(1000 * (loop.time() - started)),
+                           'sub': f'{frame.sub_id:02X}', 'cmd': f'{frame.cmd:02X}',
+                           'length': len(frame.payload)})
+        report = {'started_at': datetime.now(timezone.utc).isoformat(), 'tx': tx, 'rx': rx}
+        self.observe_meter = observe
+        result = 'completed'
+        try:
+            for sub in METER_SEQUENCE:
+                health = co._client.health_report()
+                if not health.get('connected') or state_query_connection_changed(before, health):
+                    result = 'connection_changed'
+                    break
+                if co._transaction_lock.locked():
+                    result = 'busy'
+                    break
+                async with co._transaction_lock:
+                    row = {'sub': f'{sub:02X}', 'ms': round(1000 * (loop.time() - started)),
+                           'sent': False}
+                    tx.append(row)
+                    deadline = loop.time() + CHECK_TIMEOUT
+                    async with asyncio.timeout_at(deadline):
+                        row['sent'] = await co._async_send_f7_command_unlocked(
+                            METER_DEVICE_ID, sub, 0x01, b'', single_send=True, deadline=deadline)
+                    if not row['sent']:
+                        result = 'send_not_confirmed'
+                        break
+                if sub != METER_SEQUENCE[-1]:
+                    await asyncio.sleep(0.2)
+            await asyncio.sleep(5)
+        except (TimeoutError, OSError):
+            result = 'send_not_confirmed'
+        finally:
+            self.observe_meter = None
+        return {**report, 'result': result, 'dropped': dropped,
+                'connection_changed': state_query_connection_changed(before, co._client.health_report())}
+
     async def stop(self) -> None:
         self._accepting = False
         task = self._task
@@ -255,3 +327,12 @@ def register_state_check_service(hass) -> None:
     hass.services.async_register(DOMAIN, 'check_state', check,
         schema=vol.Schema({vol.Required('entry_id'): str, vol.Required('endpoint'): str}),
         supports_response=SupportsResponse.OPTIONAL)
+
+    async def meter_sequence(call: ServiceCall) -> dict[str, Any]:
+        co = hass.data.get(DOMAIN, {}).get(call.data['entry_id'])
+        if co is None:
+            raise ServiceValidationError('실행 중인 EW11 통합을 선택하세요.')
+        return await co.state_check.meter_sequence()
+
+    hass.services.async_register(DOMAIN, 'check_meter_sequence', meter_sequence,
+        schema=vol.Schema({vol.Required('entry_id'): str}), supports_response=SupportsResponse.ONLY)

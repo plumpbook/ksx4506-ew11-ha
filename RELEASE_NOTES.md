@@ -1,5 +1,9 @@
 # Release Notes
 
+## v0.2.44b2
+
+- Add an opt-in, once-per-load replay of the historical six meter reads. It reports individual transport writes and decoded frame headers without exposing payloads or enabling startup polling.
+
 ## v0.2.44b1
 
 - 활성 계량기가 있는 경우 `check_state`에서 `30/0F`로 전체 계량 상태를 한 번 조회할 수 있습니다. 시작 시 조회와 주기적 폴링은 추가하지 않습니다. 알려진 형식이 아닌 응답은 계량값으로 처리하지 않습니다.

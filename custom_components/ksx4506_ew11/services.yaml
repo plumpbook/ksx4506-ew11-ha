@@ -14,6 +14,16 @@ check_state:
       required: true
       selector:
         text:
+check_meter_sequence:
+  name: 계량기 순차 조회 진단
+  description: 전체·수도·가스·전기·온수·열량 계량 상태를 순서대로 한 번씩 읽습니다. 통합 로드당 수동 실행 한 번만 허용하며, 장치 제어나 자동 재시도는 하지 않습니다.
+  fields:
+    entry_id:
+      name: EW11 통합
+      required: true
+      selector:
+        config_entry:
+          integration: ksx4506_ew11
 review_discovery:
   name: Review discovery candidate
   description: Approve a verified new candidate or reject it for 24 hours. Never deletes registered devices.
